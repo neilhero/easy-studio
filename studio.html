@@ -3209,6 +3209,12 @@ async function openUpscale() {
     const add = h('button', {class:'pill sm', onclick:()=>picker.click()}, '从电脑添加视频');
     const restore = h('button', {class:'pill sm', onclick:()=>{hidden.clear(); saveList();}}, '恢复已移除');
     const remove = h('button', {class:'pill sm', onclick:()=>removePaths([...selected])}, '移除已选');
+    const toggleAll = h('button', {class:'pill sm', onclick:()=>{
+      const clear = selected.size === checks.querySelectorAll('input').length;
+      selected.clear();
+      if (!clear) for (const {path} of sources) if (!hidden.has(path)) selected.add(path);
+      drawList();
+    }}, '全选');
     function removePaths(paths) {
       paths.forEach(path=>{hidden.add(path); selected.delete(path);});
       saveList();
@@ -3219,19 +3225,20 @@ async function openUpscale() {
       drawList();
     }
     function counts() {
-      summary.textContent = `选择原片 · 已选 ${selected.size} / 100`;
+      const total = checks.querySelectorAll('input').length;
+      toggleAll.disabled = !total || add.disabled;
+      toggleAll.textContent = total && selected.size === total ? '取消全选' : '全选';
+      summary.textContent = `选择原片 · 已选 ${selected.size} / ${total}` +
+        (selected.size > 100 ? ' · 每 100 条分批加入队列' : '');
       remove.disabled = !selected.size;
       restore.disabled = !hidden.size;
-      enqueue.disabled = !selected.size || add.disabled;
+      enqueue.disabled = submitting || !selected.size || add.disabled;
     }
     function drawList() {
       checks.replaceChildren();
       for (const {path,name} of sources) {
         if (hidden.has(path)) continue;
         const box = h('input', {type:'checkbox',checked:selected.has(path),onchange:()=>{
-          if (box.checked && selected.size >= 100) {
-            box.checked=false; message.textContent='每批最多选择 100 条视频。'; return;
-          }
           if (box.checked) selected.add(path); else selected.delete(path);
           counts();
         }});
@@ -3248,8 +3255,8 @@ async function openUpscale() {
       const files = Array.from(picker.files);
       picker.value='';
       if (!files.length) return;
-      if (files.length + selected.size > 100) {
-        message.textContent = '每批最多选择 100 条视频，请减少选择数量。'; return;
+      if (files.length > 100) {
+        message.textContent = '每次最多导入 100 条视频。'; return;
       }
       add.disabled=true; counts();
       const errors=[];
@@ -3262,7 +3269,7 @@ async function openUpscale() {
           if(index>=0) sources.splice(index,1);
           sources.unshift(item);
           hidden.delete(item.path);
-          if(selected.size<100) selected.add(item.path);
+          selected.add(item.path);
           saveList();
           checks.scrollTop=0;
         } catch(e) {errors.push(file.name+'：'+e.message);}
@@ -3290,11 +3297,31 @@ async function openUpscale() {
         });
       } catch(e) { notice.textContent = e.message; }
     }
-    const enqueue = h('button', { class: 'pill primary', onclick: async () => { try { const r = await post('/api/upscale', {paths:[...selected],scale:Number(scale.value),height:Number(height.value)}); toast(`已登记 ${r.jobs.length} 条；相同内容与参数的有效结果会复用`); await refresh(); } catch(e) {toast(e.message,'bad');} } }, '加入超分队列');
+    let submitting = false;
+    const enqueue = h('button', {class:'pill primary', onclick:async()=>{
+      const paths = [...selected], options = {scale:Number(scale.value), height:Number(height.value)};
+      let done = 0;
+      submitting = true;
+      counts();
+      try {
+        for (let i=0; i<paths.length; i+=100) {
+          const batch = paths.slice(i,i+100);
+          await post('/api/upscale', {paths:batch, ...options});
+          done += batch.length;
+        }
+        message.textContent = `已提交 ${done} 条，相同内容与参数的有效结果会复用。`;
+      } catch(e) {
+        message.textContent = `已确认提交 ${done} 条，请核对队列。错误信息：${e.message}`;
+      } finally {
+        submitting = false;
+        counts();
+        await refresh();
+      }
+    }}, '加入超分队列');
     drawList();
     dialog.append(h('div', { class: 'review-actions' }, h('b', {}, '超分工作台'), h('button', { class: 'pill sm', onclick: () => dialog.close() }, '关闭')), notice,
       h('details', { open: true }, summary,
-        h('div',{class:'review-actions'},picker,add,remove,restore),
+        h('div',{class:'review-actions'},picker,add,toggleAll,remove,restore),
         h('p',{class:'s t3'},'本地视频会复制到项目素材库。移除只影响本浏览器的列表，保留原片和已有任务。'),message,checks),
       h('div', { class: 'review-actions' }, scale, height, enqueue), queue);
     const timer = setInterval(refresh,2000);
