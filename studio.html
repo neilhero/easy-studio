@@ -943,6 +943,9 @@ details.rec[open] > summary { margin-bottom: 8px; }
 .reference-card img { width:100%; height:100px; object-fit:contain; border-radius:8px; }
 .upscale-sources { max-height:200px; overflow:auto; margin-block:12px; border:1px solid var(--line); border-radius:12px; padding:6px; }
 .upscale-source { display:flex; gap:10px; padding:8px; align-items:center; font-size:13px; overflow-wrap:anywhere; }
+.upscale-dialog .upscale-source label { display:flex; align-items:center; gap:10px; flex:1; min-width:0; cursor:pointer; }
+.upscale-dialog .upscale-source button { flex:none; }
+.review-dialog.upscale-dialog .review-actions select.select { padding-right:36px; min-width:100px; flex:none; }
 .upscale-source:hover { background:var(--acc-soft); border-radius:7px; }
 .task-heading { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
 .task-card progress { width:100%; height:6px; border:0; border-radius:8px; accent-color:var(--primary); }
@@ -3197,7 +3200,76 @@ async function openUpscale() {
     const selected = new Set();
     const queue = h('div', { class: 'upscale-queue' }), notice = h('p', { class: 's t3' });
     const checks = h('div', { class: 'upscale-sources' });
-    sources.sort((a,b) => libNaturalOrder.compare(a.path,b.path)).forEach(x => checks.append(h('label', { class: 'upscale-source' }, h('input', { type: 'checkbox', onchange: e => e.target.checked ? selected.add(x.path) : selected.delete(x.path) }), h('span', {}, x.path))));
+    const hiddenKey = 'studio:upscale-hidden:' + S.proj.root;
+    let hidden = new Set();
+    try { hidden = new Set(JSON.parse(localStorage.getItem(hiddenKey) || '[]')); } catch {}
+    const summary = h('summary');
+    const message = h('p', {class:'s t3',role:'status'});
+    const picker = h('input', {type:'file', multiple:true, hidden:true, accept:'.mp4,.mov,.m4v,.webm'});
+    const add = h('button', {class:'pill sm', onclick:()=>picker.click()}, '从电脑添加视频');
+    const restore = h('button', {class:'pill sm', onclick:()=>{hidden.clear(); saveList();}}, '恢复已移除');
+    const remove = h('button', {class:'pill sm', onclick:()=>removePaths([...selected])}, '移除已选');
+    function removePaths(paths) {
+      paths.forEach(path=>{hidden.add(path); selected.delete(path);});
+      saveList();
+    }
+    function saveList() {
+      try {localStorage.setItem(hiddenKey, JSON.stringify([...hidden]));}
+      catch {message.textContent='浏览器无法保存列表，本次移除仅临时生效。';}
+      drawList();
+    }
+    function counts() {
+      summary.textContent = `选择原片 · 已选 ${selected.size} / 100`;
+      remove.disabled = !selected.size;
+      restore.disabled = !hidden.size;
+      enqueue.disabled = !selected.size || add.disabled;
+    }
+    function drawList() {
+      checks.replaceChildren();
+      for (const {path,name} of sources) {
+        if (hidden.has(path)) continue;
+        const box = h('input', {type:'checkbox',checked:selected.has(path),onchange:()=>{
+          if (box.checked && selected.size >= 100) {
+            box.checked=false; message.textContent='每批最多选择 100 条视频。'; return;
+          }
+          if (box.checked) selected.add(path); else selected.delete(path);
+          counts();
+        }});
+        const title = path.startsWith('素材库/超分原片/') ? name : path;
+        checks.append(h('div',{class:'upscale-source'},
+          h('label',{title:path},box,h('span',{},title)),
+          h('button',{class:'pill sm','aria-label':'移除 '+title,onclick:()=>removePaths([path])},'移除')));
+      }
+      if (!checks.childElementCount) checks.append(h('p',{class:'s t3'},'暂无原片，可从电脑添加视频或恢复已移除的原片。'));
+      counts();
+    }
+    sources.sort((a,b)=>libNaturalOrder.compare(a.path,b.path));
+    picker.onchange = async ()=>{
+      const files = Array.from(picker.files);
+      picker.value='';
+      if (!files.length) return;
+      if (files.length + selected.size > 100) {
+        message.textContent = '每批最多选择 100 条视频，请减少选择数量。'; return;
+      }
+      add.disabled=true; counts();
+      const errors=[];
+      for (const file of files) {
+        if (!dialog.open) break;
+        message.textContent='正在导入 '+file.name;
+        try {
+          const item=await api('/api/upscale/import?name='+encodeURIComponent(file.name),{method:'POST',body:file});
+          const index=sources.findIndex(x=>x.path===item.path);
+          if(index>=0) sources.splice(index,1);
+          sources.unshift(item);
+          hidden.delete(item.path);
+          if(selected.size<100) selected.add(item.path);
+          saveList();
+          checks.scrollTop=0;
+        } catch(e) {errors.push(file.name+'：'+e.message);}
+      }
+      add.disabled=false; counts();
+      message.textContent=errors.length ? errors.join(' · ') : '已添加到列表，勾选后可加入超分队列。';
+    };
     const scale = h('select', { 'aria-label': '超分倍率', class: 'select' }, h('option', { value: '2' }, '模型 2×'), h('option', { value: '3' }, '模型 3×'));
     const height = h('select', { 'aria-label': '目标高度', class: 'select' }, ...[720,1080,1440,2160].map(n => h('option', { value: String(n), selected: n === 1080 }, n + 'p')));
     async function refresh() {
@@ -3218,9 +3290,13 @@ async function openUpscale() {
         });
       } catch(e) { notice.textContent = e.message; }
     }
+    const enqueue = h('button', { class: 'pill primary', onclick: async () => { try { const r = await post('/api/upscale', {paths:[...selected],scale:Number(scale.value),height:Number(height.value)}); toast(`已登记 ${r.jobs.length} 条；相同内容与参数的有效结果会复用`); await refresh(); } catch(e) {toast(e.message,'bad');} } }, '加入超分队列');
+    drawList();
     dialog.append(h('div', { class: 'review-actions' }, h('b', {}, '超分工作台'), h('button', { class: 'pill sm', onclick: () => dialog.close() }, '关闭')), notice,
-      h('details', { open: true }, h('summary', {}, '选择原片 · 最多100条'), checks),
-      h('div', { class: 'review-actions' }, scale, height, h('button', { class: 'pill primary', onclick: async () => { try { const r = await post('/api/upscale', {paths:[...selected],scale:Number(scale.value),height:Number(height.value)}); toast(`已登记 ${r.jobs.length} 条；相同内容与参数的有效结果会复用`); await refresh(); } catch(e) {toast(e.message,'bad');} } }, '加入超分队列')), queue);
+      h('details', { open: true }, summary,
+        h('div',{class:'review-actions'},picker,add,remove,restore),
+        h('p',{class:'s t3'},'本地视频会复制到项目素材库。移除只影响本浏览器的列表，保留原片和已有任务。'),message,checks),
+      h('div', { class: 'review-actions' }, scale, height, enqueue), queue);
     const timer = setInterval(refresh,2000);
     dialog.addEventListener('close', () => {clearInterval(timer);dialog.remove();});
     document.body.append(dialog); dialog.showModal(); await refresh();

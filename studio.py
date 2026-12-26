@@ -958,6 +958,19 @@ class H(BaseHTTPRequestHandler):
         return True
 
     def do_POST(self):
+        # Large file transfers must not block other project operations.
+        u = urllib.parse.urlsplit(self.path)
+        if u.path == "/api/upscale/import":
+            if not self._guard(write=True):
+                return
+            try:
+                name = urllib.parse.parse_qs(u.query).get('name', [''])[0]
+                size = int(self.headers.get('Content-Length') or 0)
+                return self._json(upscaling.import_source(sys.modules[__name__], name, self.rfile, size))
+            except ValueError as e:
+                return self._text(str(e), 400)
+            except Exception as e:
+                return self._text(f"导入失败：{e}", 500)
         with agent_api.LOCK:
             return self._dispatch_post()
 

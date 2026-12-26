@@ -29,6 +29,50 @@ def configuration(app):
             'reason': '' if ready else '请配置 FFMPEG_BIN、FFPROBE_BIN、REALESRGAN_BIN、REALESRGAN_MODELS（须包含 animevideov3 x2/x3 模型）'}
 
 
+def import_source(app, name, stream, size):
+    """Stream one browser-selected file into the library without overwriting media."""
+    if (not name or name.startswith('.') or any(c in name for c in '/\\%\x00')
+            or pathlib.Path(name).suffix.lower() not in app.VIDEO):
+        raise ValueError('请选择 MP4、MOV、WebM 或 M4V 视频，文件名不能含路径或百分号')
+    if size <= 0:
+        raise ValueError('视频为空或缺少文件大小')
+    probe = configuration(app)['ffprobe']
+    if not probe:
+        raise ValueError('请先配置 FFprobe')
+    folder = app.ROOT / '素材库' / '超分原片'
+    if folder.resolve() != folder:
+        raise ValueError('原片目录不能是链接')
+    folder.mkdir(parents=True, exist_ok=True)
+    if size > shutil.disk_usage(folder).free:
+        raise ValueError('项目磁盘空间不足')
+    digest = hashlib.sha256()
+    with tempfile.NamedTemporaryFile(dir=folder, prefix='.import-') as tmp:
+        while size:
+            chunk = stream.read(min(size, 1024 * 1024))
+            if not chunk:
+                raise ValueError('视频传输中断，请重新选择')
+            tmp.write(chunk)
+            digest.update(chunk)
+            size -= len(chunk)
+        tmp.flush()
+        result = subprocess.run([probe, '-v', 'error', '-protocol_whitelist', 'file',
+            '-format_whitelist', 'mov,matroska,webm', '-select_streams', 'V:0',
+            '-show_entries', 'stream=width', '-of', 'csv=p=0', tmp.name],
+            capture_output=True, timeout=60)
+        if result.returncode or not result.stdout.strip():
+            raise ValueError('无法读取视频画面，请检查文件格式')
+        target = folder / digest.hexdigest()[:16] / name
+        if target.resolve() != target:
+            raise ValueError('原片路径不能是链接')
+        target.parent.mkdir(exist_ok=True)
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            if app.file_hash(target) != digest.hexdigest():
+                raise ValueError('项目中已有同名文件且内容已变化，请改名后再试')
+    return app.fparts(target)
+
+
 def stored(app):
     directory = app.safe(DIRECTORY)
     if not directory:

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import pathlib
@@ -29,6 +30,28 @@ class UpscaleTests(unittest.TestCase):
         sr.WORKER=None
         app.ROOT=self.root
         self.tmp.cleanup()
+
+    def test_import_source_and_reuse(self):
+        if not self.config['ffmpeg'] or not self.config['ffprobe']:
+            self.skipTest('需要 FFmpeg 和 FFprobe')
+        subprocess.run([self.config['ffmpeg'],'-v','error','-f','lavfi','-i','color=s=64x48:r=2:d=1',
+                        '-c:v','libx264','-y',str(self.source)],check=True)
+        data=self.source.read_bytes()
+        def add():
+            return sr.import_source(app,'镜1.mp4',io.BytesIO(data),len(data))
+        item=add()
+        self.assertEqual(add(),item)
+        self.assertIn(item,app.api_candidates()['items'])
+        self.assertEqual(app.candidate_file(item['path']).read_bytes(),data)
+        self.assertEqual(self.source.read_bytes(),data)
+        self.assertEqual(len(app.api_candidates()['items']),2)
+
+    def test_import_rejects_invalid_or_incomplete_video(self):
+        with patch.dict(os.environ,{'FFPROBE_BIN':self.config['ffprobe'] or '/usr/bin/false'}):
+            for name,size in [('../a.mp4',3),('a.txt',3),('a.mp4',0),('a.mp4',4),('a.mp4',3)]:
+                with self.assertRaises(ValueError):
+                    sr.import_source(app,name,io.BytesIO(b'bad'),size)
+        self.assertEqual(list((app.ROOT/'素材库/超分原片').iterdir()),[])
 
     def test_missing_tools_and_invalid_parameters_preserve_project(self):
         with patch.dict(os.environ,{'REALESRGAN_BIN':'/missing'}):
